@@ -1,7 +1,7 @@
-import io
-import base64
+import streamlit as st
+import pandas as pd
 import numpy as np
-from flask import Flask, render_template, request, jsonify
+import matplotlib.pyplot as plt
 from sklearn.datasets import load_iris
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import label_binarize
@@ -12,53 +12,47 @@ from sklearn.metrics import (
     accuracy_score, precision_recall_fscore_support,
     confusion_matrix, roc_curve, auc
 )
-import matplotlib.pyplot as plt
-import matplotlib
-matplotlib.use('Agg')   # Non-interactive backend
 
-app = Flask(__name__)
+# Set page configuration
+st.set_page_config(page_title="Predictive Modeling App", layout="wide")
 
-# -------------------------------------------------------------------
-# 1. Load and prepare data (done once)
-# -------------------------------------------------------------------
-iris = load_iris()
-X = iris.data
-y = iris.target
-feature_names = iris.feature_names
-class_names = iris.target_names
+# Load data
+@st.cache_data
+def load_data():
+    iris = load_iris()
+    X = iris.data
+    y = iris.target
+    feature_names = iris.feature_names
+    class_names = iris.target_names
+    return X, y, feature_names, class_names
 
-# Train/test split (80/20)
+X, y, feature_names, class_names = load_data()
+
+# Split data
 X_train, X_test, y_train, y_test = train_test_split(
     X, y, test_size=0.2, random_state=42, stratify=y
 )
 
-# -------------------------------------------------------------------
-# 2. Model storage
-# -------------------------------------------------------------------
-models = {
-    'Logistic Regression': LogisticRegression(max_iter=200, random_state=42),
-    'Decision Tree': DecisionTreeClassifier(random_state=42),
-    'Random Forest': RandomForestClassifier(n_estimators=100, random_state=42)
-}
-trained_models = {}
-metrics = {}          # will hold {model_name: {accuracy, precision, recall, f1}}
-best_model_name = None
-best_model_obj = None
-
-# -------------------------------------------------------------------
-# 3. Helper: train all models (called once)
-# -------------------------------------------------------------------
-def train_all_models():
-    global trained_models, metrics, best_model_name, best_model_obj
+# Train models
+@st.cache_resource
+def train_models():
+    models = {
+        'Logistic Regression': LogisticRegression(max_iter=200, random_state=42),
+        'Decision Tree': DecisionTreeClassifier(random_state=42),
+        'Random Forest': RandomForestClassifier(n_estimators=100, random_state=42)
+    }
+    
     trained_models = {}
     metrics = {}
+    best_model_name = None
+    best_model_obj = None
     best_acc = -1.0
-
+    
     for name, model in models.items():
         model.fit(X_train, y_train)
         trained_models[name] = model
         y_pred = model.predict(X_test)
-
+        
         acc = accuracy_score(y_test, y_pred)
         prec, rec, f1, _ = precision_recall_fscore_support(
             y_test, y_pred, average='macro', zero_division=0
@@ -69,74 +63,64 @@ def train_all_models():
             'recall': rec,
             'f1': f1
         }
-
+        
         if acc > best_acc:
             best_acc = acc
             best_model_name = name
             best_model_obj = model
+    
+    return trained_models, metrics, best_model_name, best_model_obj
 
-    return True
+trained_models, metrics, best_model_name, best_model_obj = train_models()
 
-# Train immediately when the app starts
-train_all_models()
+# UI Starts Here
+st.title("🌿 Iris Predictive Modeling App")
+st.markdown("---")
 
-# -------------------------------------------------------------------
-# 4. Routes
-# -------------------------------------------------------------------
+# Sidebar
+st.sidebar.header("Model Selection")
+selected_model = st.sidebar.selectbox(
+    "Choose a model:",
+    list(trained_models.keys())
+)
 
-@app.route('/')
-def index():
-    return render_template('index.html')
+# --- Main Content ---
+col1, col2 = st.columns(2)
 
-@app.route('/api/dataset')
-def api_dataset():
-    """Return first 10 rows + dataset stats."""
-    sample_rows = X[:10].tolist()
-    sample_labels = y[:10].tolist()
-    # combine features + label as strings
-    data_rows = []
-    for i in range(10):
-        row = sample_rows[i] + [class_names[sample_labels[i]]]
-        data_rows.append(row)
+with col1:
+    st.subheader("📊 Dataset Overview")
+    st.write(f"**Total Samples:** {len(X)}")
+    st.write(f"**Features:** {X.shape[1]}")
+    st.write(f"**Classes:** {len(class_names)}")
+    
+    # Show first 10 rows
+    df_sample = pd.DataFrame(X[:10], columns=feature_names)
+    df_sample['Target'] = [class_names[y[i]] for i in range(10)]
+    st.dataframe(df_sample, use_container_width=True)
 
-    return jsonify({
-        'status': 'ok',
-        'data': data_rows,
-        'stats': {
-            'samples': len(X),
-            'features': X.shape[1],
-            'classes': len(class_names)
-        }
-    })
+with col2:
+    st.subheader("📈 Model Performance")
+    
+    # Show metrics for selected model
+    model_metrics = metrics[selected_model]
+    st.metric("Accuracy", f"{model_metrics['accuracy']:.4f}")
+    st.metric("Precision", f"{model_metrics['precision']:.4f}")
+    st.metric("Recall", f"{model_metrics['recall']:.4f}")
+    st.metric("F1-Score", f"{model_metrics['f1']:.4f}")
 
-@app.route('/api/train', methods=['POST'])
-def api_train():
-    """Re‑train models (if needed) and return metrics."""
-    train_all_models()
-    metric_list = []
-    for name, m in metrics.items():
-        metric_list.append({
-            'model': name,
-            'accuracy': m['accuracy'],
-            'precision': m['precision'],
-            'recall': m['recall'],
-            'f1': m['f1']
-        })
-    return jsonify({
-        'status': 'ok',
-        'metrics': metric_list,
-        'best_model': best_model_name
-    })
+st.markdown("---")
 
-@app.route('/api/viz/confusion')
-def api_confusion():
-    """Return confusion matrix for the best model as base64 PNG."""
-    if best_model_obj is None:
-        return jsonify({'status': 'error', 'error': 'No model trained'})
+# Visualizations
+st.subheader("📊 Model Visualizations")
 
-    y_pred = best_model_obj.predict(X_test)
-    cm = confusion_matrix(y_test, y_pred)
+col3, col4 = st.columns(2)
 
+with col3:
+    # Confusion Matrix for best model
+    st.write(f"**Confusion Matrix - {best_model_name}**")
+    y_pred_best = trained_models[best_model_name].predict(X_test)
+    cm = confusion_matrix(y_test, y_pred_best)
+    
     fig, ax = plt.subplots(figsize=(5, 4))
     im = ax.imshow(cm, interpolation='nearest', cmap=plt.cm.Blues)
     ax.set_title(f'Confusion Matrix – {best_model_name}')
@@ -146,112 +130,80 @@ def api_confusion():
     ax.set_yticks(np.arange(len(class_names)))
     ax.set_xticklabels(class_names)
     ax.set_yticklabels(class_names)
-
-    # Add text annotations
+    
     for i in range(cm.shape[0]):
         for j in range(cm.shape[1]):
-            ax.text(j, i, str(cm[i, j]),
-                    ha='center', va='center',
+            ax.text(j, i, str(cm[i, j]), ha='center', va='center',
                     color='white' if cm[i, j] > cm.max()/2 else 'black')
-
-    plt.tight_layout()
-    buf = io.BytesIO()
-    plt.savefig(buf, format='png')
-    buf.seek(0)
-    img_base64 = base64.b64encode(buf.read()).decode('utf-8')
+    
+    st.pyplot(fig)
     plt.close(fig)
 
-    return jsonify({
-        'status': 'ok',
-        'image': f'data:image/png;base64,{img_base64}'
-    })
-
-@app.route('/api/viz/roc')
-def api_roc():
-    """Return ROC curves (One-vs-Rest) for the best model as base64 PNG."""
-    if best_model_obj is None:
-        return jsonify({'status': 'error', 'error': 'No model trained'})
-
-    # Binarize the labels for ROC
+with col4:
+    # ROC Curves for best model
+    st.write(f"**ROC Curves - {best_model_name}**")
+    
     y_test_bin = label_binarize(y_test, classes=[0, 1, 2])
     n_classes = y_test_bin.shape[1]
-
-    # Predict probabilities
-    if hasattr(best_model_obj, 'predict_proba'):
-        y_score = best_model_obj.predict_proba(X_test)
-    else:
-        # Decision Tree does not have predict_proba? Actually it does.
-        # Fallback: use decision_function if available.
-        if hasattr(best_model_obj, 'decision_function'):
-            y_score = best_model_obj.decision_function(X_test)
-            # If binary, reshape
-            if y_score.ndim == 1:
-                y_score = np.vstack([-y_score, y_score]).T
-        else:
-            return jsonify({'status': 'error', 'error': 'Model does not support probability scores'})
-
-    # Compute ROC curve and AUC for each class
+    y_score = trained_models[best_model_name].predict_proba(X_test)
+    
     fpr = {}
     tpr = {}
     roc_auc = {}
     for i in range(n_classes):
         fpr[i], tpr[i], _ = roc_curve(y_test_bin[:, i], y_score[:, i])
         roc_auc[i] = auc(fpr[i], tpr[i])
-
-    # Plot
-    fig, ax = plt.subplots(figsize=(6, 5))
+    
+    fig2, ax2 = plt.subplots(figsize=(6, 5))
     colors = ['blue', 'red', 'green']
     for i, color in zip(range(n_classes), colors):
-        ax.plot(fpr[i], tpr[i], color=color, lw=2,
-                label=f'Class {class_names[i]} (AUC = {roc_auc[i]:.2f})')
-    ax.plot([0, 1], [0, 1], 'k--', lw=1)
-    ax.set_xlim([0.0, 1.0])
-    ax.set_ylim([0.0, 1.05])
-    ax.set_xlabel('False Positive Rate')
-    ax.set_ylabel('True Positive Rate')
-    ax.set_title(f'ROC Curves – {best_model_name}')
-    ax.legend(loc='lower right')
-    plt.tight_layout()
+        ax2.plot(fpr[i], tpr[i], color=color, lw=2,
+                 label=f'Class {class_names[i]} (AUC = {roc_auc[i]:.2f})')
+    ax2.plot([0, 1], [0, 1], 'k--', lw=1)
+    ax2.set_xlim([0.0, 1.0])
+    ax2.set_ylim([0.0, 1.05])
+    ax2.set_xlabel('False Positive Rate')
+    ax2.set_ylabel('True Positive Rate')
+    ax2.set_title(f'ROC Curves – {best_model_name}')
+    ax2.legend(loc='lower right')
+    st.pyplot(fig2)
+    plt.close(fig2)
 
-    buf = io.BytesIO()
-    plt.savefig(buf, format='png')
-    buf.seek(0)
-    img_base64 = base64.b64encode(buf.read()).decode('utf-8')
-    plt.close(fig)
+st.markdown("---")
 
-    return jsonify({
-        'status': 'ok',
-        'image': f'data:image/png;base64,{img_base64}'
-    })
+# Prediction Section
+st.subheader("🔮 Make a Prediction")
 
-@app.route('/api/predict', methods=['POST'])
-def api_predict():
-    """Predict class for a single sample."""
-    if best_model_obj is None:
-        return jsonify({'status': 'error', 'error': 'No model trained'})
+col5, col6 = st.columns([2, 1])
 
-    data = request.get_json()
-    if not data or 'features' not in data:
-        return jsonify({'status': 'error', 'error': 'Missing features'})
+with col5:
+    st.write("Enter feature values:")
+    input_cols = st.columns(4)
+    with input_cols[0]:
+        sepal_length = st.number_input("Sepal Length", min_value=0.0, max_value=10.0, value=5.0, step=0.1)
+    with input_cols[1]:
+        sepal_width = st.number_input("Sepal Width", min_value=0.0, max_value=10.0, value=3.5, step=0.1)
+    with input_cols[2]:
+        petal_length = st.number_input("Petal Length", min_value=0.0, max_value=10.0, value=1.5, step=0.1)
+    with input_cols[3]:
+        petal_width = st.number_input("Petal Width", min_value=0.0, max_value=10.0, value=0.2, step=0.1)
+    
+    if st.button("Predict", use_container_width=True):
+        features = np.array([[sepal_length, sepal_width, petal_length, petal_width]])
+        model = trained_models[selected_model]
+        pred = model.predict(features)[0]
+        proba = model.predict_proba(features)[0]
+        
+        st.success(f"**Prediction:** {class_names[pred]}")
+        st.info(f"**Confidence:** {max(proba):.4f}")
 
-    features = data['features']
-    if len(features) != 4:
-        return jsonify({'status': 'error', 'error': 'Expected 4 features'})
-
-    try:
-        X_input = np.array(features).reshape(1, -1)
-        pred = best_model_obj.predict(X_input)[0]
-        proba = best_model_obj.predict_proba(X_input)[0] if hasattr(best_model_obj, 'predict_proba') else None
-        confidence = float(max(proba)) if proba is not None else 1.0
-        return jsonify({
-            'status': 'ok',
-            'prediction': class_names[pred],
-            'probability': confidence,
-            'model': best_model_name
+with col6:
+    st.write("**All Models Performance**")
+    performance_data = []
+    for name, m in metrics.items():
+        performance_data.append({
+            'Model': name,
+            'Accuracy': f"{m['accuracy']:.4f}",
+            'F1': f"{m['f1']:.4f}"
         })
-    except Exception as e:
-        return jsonify({'status': 'error', 'error': str(e)})
-
-# -------------------------------------------------------------------
-if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    st.dataframe(pd.DataFrame(performance_data), use_container_width=True)
